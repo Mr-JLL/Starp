@@ -3,6 +3,7 @@ import logging
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, StrictStr
 
 from document_qa import answer_document
@@ -30,6 +31,11 @@ class AskResponse(BaseModel):
     answer: str
     sources: list[Source]
     truncated: bool
+
+
+@app.get("/", include_in_schema=False)
+def index():
+    return FileResponse(Path(__file__).with_name("index.html"))
 
 
 @app.post("/ask", response_model=AskResponse)

@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Starp · 文档问答</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f4f5f7; color: #202938; font: 16px/1.6 system-ui, sans-serif; }
+    main { width: min(720px, calc(100% - 32px)); margin: 48px auto; }
+    header { margin-bottom: 24px; }
+    h1 { font-size: 28px; margin: 0; }
+    header p, .hint { color: #667085; margin: 4px 0 0; }
+    section { background: white; border: 1px solid #e4e7ec; border-radius: 14px; padding: 24px; margin-bottom: 16px; }
+    label { display: block; font-weight: 600; margin: 0 0 6px; }
+    input, textarea { width: 100%; font: inherit; border: 1px solid #cdd3de; border-radius: 8px; padding: 10px 12px; margin-bottom: 16px; }
+    textarea { min-height: 90px; resize: vertical; }
+    button { border: 0; border-radius: 8px; background: #345bd7; color: white; font: inherit; padding: 10px 22px; cursor: pointer; }
+    button:disabled { opacity: .6; cursor: wait; }
+    #status { margin-left: 12px; color: #667085; }
+    .error { color: #b42318 !important; }
+    h2 { font-size: 18px; margin: 0 0 12px; }
+    #answer, .source-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .source { border-top: 1px solid #eaecf0; padding: 14px 0; }
+    .source:first-child { border-top: 0; }
+    .source-title { font-weight: 600; }
+    .source-text { color: #475467; margin: 6px 0 0; }
+    #truncated { color: #9a5700; }
+    [hidden] { display: none !important; }
+    @media (max-width: 500px) { main { margin: 24px auto; } section { padding: 18px; } }
+  </style>
+</head>
+<body>
+<main>
+  <header><h1>Starp 文档问答</h1><p>根据示例文档查找资料并回答问题。</p></header>
+  <section>
+    <form id="ask-form">
+      <label for="question">问题</label>
+      <textarea id="question" name="question" placeholder="输入你想了解的问题" required></textarea>
+      <label for="keyword">检索关键词</label>
+      <input id="keyword" name="keyword" placeholder="输入一个用于匹配文档正文的关键词" required>
+      <button id="submit" type="submit">发送问题</button><span id="status" role="status" aria-live="polite"></span>
+    </form>
+    <p class="hint">当前使用固定的示例文档，关键词需要与正文中的文字匹配。</p>
+  </section>
+  <section id="result" hidden aria-live="polite">
+    <h2>回答</h2><div id="answer"></div>
+    <p id="truncated" hidden>还有匹配片段未提交给模型，回答可能不完整。</p>
+    <h2>参考来源</h2><div id="sources"></div>
+  </section>
+</main>
+<script>
+  const form = document.querySelector('#ask-form');
+  const button = document.querySelector('#submit');
+  const status = document.querySelector('#status');
+  const result = document.querySelector('#result');
+  const answer = document.querySelector('#answer');
+  const sources = document.querySelector('#sources');
+  const truncated = document.querySelector('#truncated');
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const question = document.querySelector('#question').value.trim();
+    const keyword = document.querySelector('#keyword').value.trim();
+    status.classList.remove('error');
+    result.hidden = true;
+    if (!question || !keyword) {
+      status.textContent = '问题和关键词不能为空。';
+      status.classList.add('error');
+      return;
+    }
+    button.disabled = true;
+    status.textContent = '正在生成回答……';
+    try {
+      const response = await fetch('/ask', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question, keyword })
+      });
+      if (!response.ok) {
+        let message = '请求失败，请稍后重试。';
+        try {
+          const error = await response.json();
+          if (typeof error.detail === 'string') message = error.detail;
+        } catch (_) { /* 服务未返回 JSON 时显示通用提示 */ }
+        throw new Error(message);
+      }
+      const data = await response.json();
+      answer.textContent = data.answer;
+      sources.replaceChildren();
+      if (data.sources.length === 0) sources.textContent = '没有参考来源。';
+      for (const source of data.sources) {
+        const item = document.createElement('div');
+        item.className = 'source';
+        const title = document.createElement('div');
+        title.className = 'source-title';
+        const heading = source.heading_path.join(' > ') || '无标题';
+        title.textContent = `${source.file} · ${heading} · 第 ${source.start_line}–${source.end_line} 行`;
+        const text = document.createElement('p');
+        text.className = 'source-text';
+        text.textContent = source.text;
+        item.append(title, text);
+        sources.append(item);
+      }
+      truncated.hidden = !data.truncated;
+      result.hidden = false;
+      status.textContent = '';
+    } catch (error) {
+      status.textContent = error instanceof TypeError ? '无法连接服务，请检查后端是否启动。' : error.message;
+      status.classList.add('error');
+    } finally {
+      button.disabled = false;
+    }
+  });
+</script>
+</body>
+</html>

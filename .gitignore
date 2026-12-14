@@ -3,5 +3,6 @@ test_markdown_reader.py
 test_document_qa.py
 test_keyword_search.py
 test_model_config.py
+test_api.py
 __pycache__/
 .env
