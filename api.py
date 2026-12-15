@@ -2,12 +2,14 @@
 import logging
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, UploadFile, File, Form
+from fastapi.responses import JSONResponse
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, StrictStr
 
 from document_qa import answer_document
 from model_client import ModelError, ModelTimeout, ask_model
+from upload_file import MAX_BYTES, NameConflict, UploadError, save_upload
 
 app = FastAPI()
 DOCUMENT_PATH = Path(__file__).with_name("sample_handbook.md")
@@ -36,6 +38,23 @@ class AskResponse(BaseModel):
 @app.get("/", include_in_schema=False)
 def index():
     return FileResponse(Path(__file__).with_name("index.html"))
+
+
+@app.post("/upload")
+async def upload(file: UploadFile = File(...), filename: str | None = Form(None)):
+    try:
+        content = await file.read(MAX_BYTES + 1)
+        saved = save_upload(Path(__file__).with_name("uploads"), filename if filename is not None else (file.filename or ""), content)
+        return {"filename": saved}
+    except NameConflict as exc:
+        return JSONResponse(status_code=409, content={"detail": str(exc), "suggestion": exc.suggestion})
+    except UploadError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except OSError:
+        logger.exception("保存上传文件失败")
+        raise HTTPException(status_code=500, detail="文件保存失败，请检查服务端状态。") from None
+    finally:
+        await file.close()
 
 
 @app.post("/ask", response_model=AskResponse)

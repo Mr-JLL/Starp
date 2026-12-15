@@ -26,6 +26,12 @@
     .source-title { font-weight: 600; }
     .source-text { color: #475467; margin: 6px 0 0; }
     #truncated { color: #9a5700; }
+    #drop-zone { border: 2px dashed #b6c1d4; border-radius: 8px; padding: 20px; margin-bottom: 12px; }
+    #drop-zone.dragging { border-color: #345bd7; background: #f0f4ff; }
+    dialog { border: 1px solid #d0d5dd; border-radius: 12px; max-width: min(450px, 90vw); }
+    dialog::backdrop { background: #0008; }
+    dialog button { margin: 4px; }
+    #upload-status { overflow-wrap: anywhere; }
     [hidden] { display: none !important; }
     @media (max-width: 500px) { main { margin: 24px auto; } section { padding: 18px; } }
   </style>
@@ -43,6 +49,24 @@
     </form>
     <p class="hint">当前使用固定的示例文档，关键词需要与正文中的文字匹配。</p>
   </section>
+  <section>
+    <h2>上传 Markdown 文件</h2>
+    <div id="drop-zone">将单个 .md 文件拖到这里，或点击按钮选择文件。</div>
+    <input id="file-input" type="file" accept=".md,text/markdown" hidden>
+    <button id="choose-file" type="button">&#128206; 选择文件</button>
+    <p class="hint">最多 10 MiB，UTF-8 编码。上传后暂不用于问答。</p>
+    <p id="upload-status" role="status" aria-live="polite"></p>
+  </section>
+  <dialog id="conflict-dialog" aria-labelledby="conflict-title">
+    <h2 id="conflict-title">文件名已存在</h2>
+    <p id="conflict-message"></p>
+    <label for="rename">自定义文件名</label>
+    <input id="rename" placeholder="例如 notes.md">
+    <p id="conflict-error" class="error" role="alert"></p>
+    <button id="use-suggestion" type="button">使用建议名称</button>
+    <button id="use-custom" type="button">使用自定义名称</button>
+    <button id="cancel-upload" type="button">取消上传</button>
+  </dialog>
   <section id="result" hidden aria-live="polite">
     <h2>回答</h2><div id="answer"></div>
     <p id="truncated" hidden>还有匹配片段未提交给模型，回答可能不完整。</p>
@@ -50,6 +74,79 @@
   </section>
 </main>
 <script>
+  const fileInput = document.querySelector('#file-input');
+  const chooseFile = document.querySelector('#choose-file');
+  const dropZone = document.querySelector('#drop-zone');
+  const uploadStatus = document.querySelector('#upload-status');
+  const dialog = document.querySelector('#conflict-dialog');
+  const conflictMessage = document.querySelector('#conflict-message');
+  const conflictError = document.querySelector('#conflict-error');
+  const renameInput = document.querySelector('#rename');
+  let pendingFile = null;
+  let suggestion = '';
+  let uploading = false;
+
+  chooseFile.addEventListener('click', () => fileInput.click());
+  fileInput.addEventListener('change', () => { if (fileInput.files.length) startUpload(fileInput.files[0]); fileInput.value = ''; });
+  for (const eventName of ['dragenter', 'dragover']) dropZone.addEventListener(eventName, event => { event.preventDefault(); dropZone.classList.add('dragging'); });
+  for (const eventName of ['dragleave', 'drop']) dropZone.addEventListener(eventName, event => { event.preventDefault(); dropZone.classList.remove('dragging'); });
+  dropZone.addEventListener('drop', event => {
+    if (event.dataTransfer.files.length !== 1 || [...event.dataTransfer.items].some(item => item.webkitGetAsEntry?.()?.isDirectory)) {
+      uploadStatus.classList.add('error'); uploadStatus.textContent = '请选择单个文件，不支持文件夹。'; return;
+    }
+    startUpload(event.dataTransfer.files[0]);
+  });
+  async function startUpload(file) {
+    if (uploading || dialog.open) return;
+    pendingFile = file;
+    await sendUpload(file.name);
+  }
+  async function sendUpload(filename) {
+    if (uploading || !pendingFile) return;
+    uploading = true;
+    chooseFile.disabled = true;
+    document.querySelector('#use-suggestion').disabled = true;
+    document.querySelector('#use-custom').disabled = true;
+    document.querySelector('#cancel-upload').disabled = true;
+    uploadStatus.classList.remove('error');
+    uploadStatus.textContent = '正在上传……';
+    conflictError.textContent = '';
+    try {
+      const data = new FormData();
+      data.append('file', pendingFile);
+      data.append('filename', filename);
+      const response = await fetch('/upload', { method: 'POST', body: data });
+      const result = await response.json();
+      if (response.status === 409 && result.suggestion) {
+        suggestion = result.suggestion;
+        conflictMessage.textContent = `文件“${filename}”已存在。建议名称：${suggestion}`;
+        renameInput.value = '';
+        if (!dialog.open) dialog.showModal();
+        uploadStatus.textContent = '请选择如何处理重名文件。';
+        return;
+      }
+      if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : '上传失败。');
+      pendingFile = null;
+      if (dialog.open) dialog.close();
+      uploadStatus.textContent = `上传成功：${result.filename}`;
+    } catch (error) {
+      const message = error instanceof TypeError ? '无法连接服务，请检查后端是否启动。' : error.message;
+      if (dialog.open) conflictError.textContent = message;
+      else { uploadStatus.classList.add('error'); uploadStatus.textContent = message; }
+    } finally {
+      uploading = false;
+      chooseFile.disabled = false;
+      document.querySelector('#use-suggestion').disabled = false;
+      document.querySelector('#use-custom').disabled = false;
+      document.querySelector('#cancel-upload').disabled = false;
+    }
+  }
+  document.querySelector('#use-suggestion').addEventListener('click', () => sendUpload(suggestion));
+  document.querySelector('#use-custom').addEventListener('click', () => sendUpload(renameInput.value.trim()));
+  document.querySelector('#cancel-upload').addEventListener('click', () => dialog.close());
+  dialog.addEventListener('cancel', event => { if (uploading) event.preventDefault(); });
+  dialog.addEventListener('close', () => { if (pendingFile) { pendingFile = null; uploadStatus.textContent = '已取消上传。'; } });
+
   const form = document.querySelector('#ask-form');
   const button = document.querySelector('#submit');
   const status = document.querySelector('#status');
