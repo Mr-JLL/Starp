@@ -9,6 +9,9 @@ from pydantic import BaseModel, StrictStr
 
 from document_qa import answer_document
 from model_client import ModelError, ModelTimeout, ask_model
+from markdown_reader import read_markdown
+from markdown_splitter import split_markdown
+from dataclasses import asdict
 from upload_file import MAX_BYTES, NameConflict, UploadError, save_upload, validate_filename
 
 UPLOAD_DIR = Path(__file__).with_name("uploads")
@@ -68,6 +71,27 @@ def read_file(filename: str):
     except (OSError, UnicodeError):
         logger.exception("读取文件失败")
         raise HTTPException(status_code=500, detail="文件不存在或读取失败。") from None
+
+
+@app.get("/file/chunks")
+def preview_chunks(filename: str):
+    try:
+        validate_filename(filename)
+        path = UPLOAD_DIR / filename
+        if path.is_symlink() or not path.is_file():
+            raise HTTPException(status_code=404, detail="文件不存在或无法读取。")
+        content = read_markdown(path)
+        chunks = split_markdown(content)
+        return {"filename": filename, "chunks": [asdict(chunk) for chunk in chunks]}
+    except UploadError:
+        raise HTTPException(status_code=400, detail="文件名无效。") from None
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="文件不存在或无法读取。") from None
+    except ValueError:
+        raise HTTPException(status_code=400, detail="文件为空或编码无效，无法切分。") from None
+    except OSError:
+        logger.exception("读取或切分文件失败")
+        raise HTTPException(status_code=500, detail="文件读取或切分失败。") from None
 
 
 @app.delete("/file")

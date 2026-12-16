@@ -35,6 +35,9 @@
     #file-list { list-style: none; padding: 0; }
     #file-list button { background: transparent; color: #345bd7; padding: 6px 0; text-align: left; overflow-wrap: anywhere; }
     #file-list .delete-file { color: #b42318; margin-left: 20px; }
+    #file-list .chunks-button { margin-left: 20px; }
+    .chunk { border-top: 1px solid #eaecf0; padding: 12px 0; }
+    .chunk-text { white-space: pre-wrap; overflow-wrap: anywhere; }
     #file-list button:disabled { opacity: .5; }
     #file-content { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 480px; overflow: auto; background: #f7f8fa; padding: 12px; }
     [hidden] { display: none !important; }
@@ -67,6 +70,10 @@
     <button id="refresh-files" type="button">刷新列表</button>
     <p id="file-status" role="status" aria-live="polite">正在加载文件列表……</p>
     <ul id="file-list"></ul>
+    <div id="chunks-preview" hidden>
+      <h2 id="chunks-title"></h2>
+      <div id="chunks-list"></div>
+    </div>
     <div id="file-preview" hidden>
       <h2 id="file-title"></h2>
       <pre id="file-content"></pre>
@@ -95,6 +102,8 @@
   let listRequest = 0;
   let previewRequest = 0;
   let previewName = null;
+  let chunksRequest = 0;
+  let chunksName = null;
 
   async function refreshFiles() {
     const current = ++listRequest;
@@ -118,7 +127,13 @@
         deleteButton.textContent = '删除';
         deleteButton.setAttribute('aria-label', `删除 ${name}`);
         deleteButton.addEventListener('click', () => deleteFile(name, deleteButton));
-        item.append(button, deleteButton);
+        const chunksButton = document.createElement('button');
+        chunksButton.type = 'button';
+        chunksButton.className = 'chunks-button';
+        chunksButton.textContent = '查看切分结果';
+        chunksButton.setAttribute('aria-label', `查看 ${name} 的切分结果`);
+        chunksButton.addEventListener('click', () => showChunks(name));
+        item.append(button, chunksButton, deleteButton);
         fileList.append(item);
       }
       fileStatus.textContent = data.files.length ? '' : '暂无文件。';
@@ -151,6 +166,45 @@
       fileStatus.textContent = '文件不存在或读取失败。';
     }
   }
+  async function showChunks(name) {
+    const current = ++chunksRequest;
+    chunksName = name;
+    const preview = document.querySelector('#chunks-preview');
+    const list = document.querySelector('#chunks-list');
+    preview.hidden = true;
+    fileStatus.classList.remove('error');
+    fileStatus.textContent = '正在切分文件……';
+    try {
+      const response = await fetch('/file/chunks?' + new URLSearchParams({filename: name}), {cache: 'no-store'});
+      if (!response.ok) {
+        let message = '文件切分失败。';
+        try { const data = await response.json(); if (typeof data.detail === 'string') message = data.detail; } catch (_) {}
+        throw new Error(message);
+      }
+      const data = await response.json();
+      if (current !== chunksRequest) return;
+      document.querySelector('#chunks-title').textContent = `${data.filename} 的切分结果（${data.chunks.length} 个片段）`;
+      list.replaceChildren();
+      if (!data.chunks.length) list.textContent = '没有可展示的正文片段。';
+      data.chunks.forEach((chunk, index) => {
+        const item = document.createElement('div');
+        item.className = 'chunk';
+        const heading = document.createElement('strong');
+        heading.textContent = `片段 ${index + 1} · ${chunk.heading_path.join(' > ') || '无标题'} · 第 ${chunk.start_line}–${chunk.end_line} 行${chunk.oversized ? ' · 超长片段' : ''}`;
+        const text = document.createElement('div');
+        text.className = 'chunk-text';
+        text.textContent = chunk.text;
+        item.append(heading, text);
+        list.append(item);
+      });
+      preview.hidden = false;
+      fileStatus.textContent = '';
+    } catch (error) {
+      if (current !== chunksRequest) return;
+      fileStatus.classList.add('error');
+      fileStatus.textContent = error instanceof TypeError ? '无法连接服务，请检查后端是否启动。' : error.message;
+    }
+  }
   async function deleteFile(name, button) {
     if (!window.confirm(`确定删除“${name}”吗？文件将从 uploads 目录中删除，无法通过本程序恢复。`)) return;
     button.disabled = true;
@@ -164,6 +218,13 @@
           throw new Error('文件不存在，列表已刷新。');
         }
         throw new Error('文件删除失败。');
+      }
+      if (chunksName === name) {
+        ++chunksRequest;
+        chunksName = null;
+        document.querySelector('#chunks-preview').hidden = true;
+        document.querySelector('#chunks-title').textContent = '';
+        document.querySelector('#chunks-list').replaceChildren();
       }
       if (previewName === name) {
         ++previewRequest;
