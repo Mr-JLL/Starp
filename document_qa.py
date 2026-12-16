@@ -11,33 +11,42 @@ MAX_CHARS = 5000
 
 
 def answer_document(question, keyword, document_path, model, max_chunks=MAX_CHUNKS, max_chars=MAX_CHARS):
-    """返回回答、实际发送的参考片段，以及是否有匹配片段未发送。"""
+    """保留命令行单文件入口。"""
+    return answer_documents(question, keyword, [document_path], model, max_chunks, max_chars)
+
+
+def answer_documents(question, keyword, document_paths, model, max_chunks=MAX_CHUNKS, max_chars=MAX_CHARS):
+    """对所有文档检索，统一限制提交量并保留来源。"""
     if not question.strip():
         raise ValueError("问题不能为空。")
     if max_chunks <= 0 or max_chars <= 0:
         raise ValueError("片段数量和字符数上限必须大于零。")
 
-    text = read_markdown(document_path)
-    chunks = split_markdown(text)
-    matches = search_chunks(keyword, chunks)
+    if not document_paths:
+        raise ValueError("请至少选择一份文件。")
+    matches = []
+    for document_path in document_paths:
+        text = read_markdown(document_path)
+        chunks = split_markdown(text)
+        matches.extend((Path(document_path).name, chunk) for chunk in search_chunks(keyword, chunks))
     if not matches:
         return {"answer": "没有匹配到资料，请尝试其他关键词。", "sources": [], "truncated": False}
 
     selected = []
     total = 0
-    for chunk in matches:
+    for filename, chunk in matches:
         if len(selected) >= max_chunks or total + len(chunk.text) > max_chars:
             break
-        selected.append(chunk)
+        selected.append((filename, chunk))
         total += len(chunk.text)
     if not selected:
         raise ValueError("第一个匹配片段过长，无法按当前限制提交。")
 
     sources = []
     sections = []
-    for number, chunk in enumerate(selected, start=1):
+    for number, (filename, chunk) in enumerate(selected, start=1):
         source = {
-            "file": Path(document_path).name,
+            "file": filename,
             "heading_path": chunk.heading_path,
             "start_line": chunk.start_line,
             "end_line": chunk.end_line,
@@ -46,7 +55,7 @@ def answer_document(question, keyword, document_path, model, max_chunks=MAX_CHUN
         sources.append(source)
         heading = " > ".join(chunk.heading_path) or "（无标题）"
         sections.append(
-            f"[片段 {number}]\n标题路径：{heading}\n"
+            f"[片段 {number}]\n文件名：{filename}\n标题路径：{heading}\n"
             f"正文行号：{chunk.start_line}–{chunk.end_line}\n正文：\n{chunk.text}"
         )
 

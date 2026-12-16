@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, StrictStr
 
-from document_qa import answer_document
+from document_qa import answer_documents
 from model_client import ModelError, ModelTimeout, ask_model
 from markdown_reader import read_markdown
 from markdown_splitter import split_markdown
@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 class AskRequest(BaseModel):
     question: StrictStr
     keyword: StrictStr
+    filenames: list[StrictStr]
 
 
 class Source(BaseModel):
@@ -133,8 +134,24 @@ async def upload(file: UploadFile = File(...), filename: str | None = Form(None)
 def ask(request: AskRequest):
     if not request.question.strip() or not request.keyword.strip():
         raise HTTPException(status_code=400, detail="问题和关键词不能为空。")
+    if not request.filenames:
+        raise HTTPException(status_code=400, detail="请至少选择一份文件。")
+    if len(set(name.casefold() for name in request.filenames)) != len(request.filenames):
+        raise HTTPException(status_code=400, detail="不能重复选择同一文件。")
+    paths = []
+    for name in request.filenames:
+        try:
+            validate_filename(name)
+        except UploadError:
+            raise HTTPException(status_code=400, detail="文件名无效。") from None
+        path = UPLOAD_DIR / name
+        if path.is_symlink() or not path.is_file():
+            raise HTTPException(status_code=404, detail=f"文件不存在或无法读取：{name}")
+        paths.append(path)
     try:
-        return answer_document(request.question, request.keyword, DOCUMENT_PATH, ask_model)
+        return answer_documents(request.question, request.keyword, paths, ask_model)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="选中的文件不存在，请刷新列表后重试。") from None
     except ModelTimeout:
         raise HTTPException(status_code=504, detail="模型服务响应超时。") from None
     except ModelError:
