@@ -9,7 +9,9 @@ from pydantic import BaseModel, StrictStr
 
 from document_qa import answer_document
 from model_client import ModelError, ModelTimeout, ask_model
-from upload_file import MAX_BYTES, NameConflict, UploadError, save_upload
+from upload_file import MAX_BYTES, NameConflict, UploadError, save_upload, validate_filename
+
+UPLOAD_DIR = Path(__file__).with_name("uploads")
 
 app = FastAPI()
 DOCUMENT_PATH = Path(__file__).with_name("sample_handbook.md")
@@ -40,11 +42,57 @@ def index():
     return FileResponse(Path(__file__).with_name("index.html"))
 
 
+@app.get("/files")
+def list_files():
+    try:
+        if not UPLOAD_DIR.exists():
+            return {"files": []}
+        names = sorted((p.name for p in UPLOAD_DIR.iterdir()
+                        if not p.is_symlink() and p.is_file() and p.suffix.lower() == ".md"), key=str.casefold)
+        return {"files": names}
+    except OSError:
+        logger.exception("读取文件列表失败")
+        raise HTTPException(status_code=500, detail="文件列表加载失败。") from None
+
+
+@app.get("/file")
+def read_file(filename: str):
+    try:
+        validate_filename(filename)
+        path = UPLOAD_DIR / filename
+        if path.is_symlink() or not path.is_file():
+            raise HTTPException(status_code=404, detail="文件不存在或读取失败。")
+        return {"filename": filename, "content": path.read_text(encoding="utf-8-sig")}
+    except UploadError:
+        raise HTTPException(status_code=400, detail="文件名无效。") from None
+    except (OSError, UnicodeError):
+        logger.exception("读取文件失败")
+        raise HTTPException(status_code=500, detail="文件不存在或读取失败。") from None
+
+
+@app.delete("/file")
+def delete_file(filename: str):
+    try:
+        validate_filename(filename)
+        path = UPLOAD_DIR / filename
+        if path.is_symlink():
+            raise HTTPException(status_code=404, detail="文件不存在。")
+        path.unlink()
+        return {"filename": filename, "detail": "文件已删除。"}
+    except UploadError:
+        raise HTTPException(status_code=400, detail="文件名无效。") from None
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="文件不存在。") from None
+    except OSError:
+        logger.exception("删除文件失败")
+        raise HTTPException(status_code=500, detail="文件删除失败。") from None
+
+
 @app.post("/upload")
 async def upload(file: UploadFile = File(...), filename: str | None = Form(None)):
     try:
         content = await file.read(MAX_BYTES + 1)
-        saved = save_upload(Path(__file__).with_name("uploads"), filename if filename is not None else (file.filename or ""), content)
+        saved = save_upload(UPLOAD_DIR, filename if filename is not None else (file.filename or ""), content)
         return {"filename": saved}
     except NameConflict as exc:
         return JSONResponse(status_code=409, content={"detail": str(exc), "suggestion": exc.suggestion})

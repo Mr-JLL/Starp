@@ -32,6 +32,11 @@
     dialog::backdrop { background: #0008; }
     dialog button { margin: 4px; }
     #upload-status { overflow-wrap: anywhere; }
+    #file-list { list-style: none; padding: 0; }
+    #file-list button { background: transparent; color: #345bd7; padding: 6px 0; text-align: left; overflow-wrap: anywhere; }
+    #file-list .delete-file { color: #b42318; margin-left: 20px; }
+    #file-list button:disabled { opacity: .5; }
+    #file-content { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 480px; overflow: auto; background: #f7f8fa; padding: 12px; }
     [hidden] { display: none !important; }
     @media (max-width: 500px) { main { margin: 24px auto; } section { padding: 18px; } }
   </style>
@@ -57,6 +62,16 @@
     <p class="hint">最多 10 MiB，UTF-8 编码。上传后暂不用于问答。</p>
     <p id="upload-status" role="status" aria-live="polite"></p>
   </section>
+  <section>
+    <h2>已上传文件</h2>
+    <button id="refresh-files" type="button">刷新列表</button>
+    <p id="file-status" role="status" aria-live="polite">正在加载文件列表……</p>
+    <ul id="file-list"></ul>
+    <div id="file-preview" hidden>
+      <h2 id="file-title"></h2>
+      <pre id="file-content"></pre>
+    </div>
+  </section>
   <dialog id="conflict-dialog" aria-labelledby="conflict-title">
     <h2 id="conflict-title">文件名已存在</h2>
     <p id="conflict-message"></p>
@@ -74,6 +89,101 @@
   </section>
 </main>
 <script>
+  const fileList = document.querySelector('#file-list');
+  const fileStatus = document.querySelector('#file-status');
+  const filePreview = document.querySelector('#file-preview');
+  let listRequest = 0;
+  let previewRequest = 0;
+  let previewName = null;
+
+  async function refreshFiles() {
+    const current = ++listRequest;
+    fileStatus.classList.remove('error');
+    fileStatus.textContent = '正在加载文件列表……';
+    try {
+      const response = await fetch('/files', {cache: 'no-store'});
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (current !== listRequest) return;
+      fileList.replaceChildren();
+      for (const name of data.files) {
+        const item = document.createElement('li');
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = name;
+        button.addEventListener('click', () => openFile(name));
+        const deleteButton = document.createElement('button');
+        deleteButton.type = 'button';
+        deleteButton.className = 'delete-file';
+        deleteButton.textContent = '删除';
+        deleteButton.setAttribute('aria-label', `删除 ${name}`);
+        deleteButton.addEventListener('click', () => deleteFile(name, deleteButton));
+        item.append(button, deleteButton);
+        fileList.append(item);
+      }
+      fileStatus.textContent = data.files.length ? '' : '暂无文件。';
+    } catch (_) {
+      if (current !== listRequest) return;
+      fileList.replaceChildren();
+      fileStatus.classList.add('error');
+      fileStatus.textContent = '文件列表加载失败。';
+    }
+  }
+
+  async function openFile(name) {
+    const current = ++previewRequest;
+    filePreview.hidden = true;
+    previewName = name;
+    fileStatus.classList.remove('error');
+    fileStatus.textContent = '正在读取文件……';
+    try {
+      const response = await fetch('/file?' + new URLSearchParams({filename: name}), {cache: 'no-store'});
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (current !== previewRequest) return;
+      document.querySelector('#file-title').textContent = data.filename;
+      document.querySelector('#file-content').textContent = data.content;
+      filePreview.hidden = false;
+      fileStatus.textContent = '';
+    } catch (_) {
+      if (current !== previewRequest) return;
+      fileStatus.classList.add('error');
+      fileStatus.textContent = '文件不存在或读取失败。';
+    }
+  }
+  async function deleteFile(name, button) {
+    if (!window.confirm(`确定删除“${name}”吗？文件将从 uploads 目录中删除，无法通过本程序恢复。`)) return;
+    button.disabled = true;
+    fileStatus.classList.remove('error');
+    fileStatus.textContent = '正在删除文件……';
+    try {
+      const response = await fetch('/file?' + new URLSearchParams({filename: name}), {method: 'DELETE'});
+      if (!response.ok) {
+        if (response.status === 404) {
+          await refreshFiles();
+          throw new Error('文件不存在，列表已刷新。');
+        }
+        throw new Error('文件删除失败。');
+      }
+      if (previewName === name) {
+        ++previewRequest;
+        previewName = null;
+        filePreview.hidden = true;
+        document.querySelector('#file-title').textContent = '';
+        document.querySelector('#file-content').textContent = '';
+      }
+      await refreshFiles();
+      if (!fileStatus.classList.contains('error')) fileStatus.textContent = `已删除：${name}`;
+    } catch (error) {
+      fileStatus.classList.add('error');
+      fileStatus.textContent = error instanceof TypeError ? '无法连接服务，请检查后端是否启动。' : error.message;
+    } finally {
+      button.disabled = false;
+    }
+  }
+  document.querySelector('#refresh-files').addEventListener('click', refreshFiles);
+  refreshFiles();
+
   const fileInput = document.querySelector('#file-input');
   const chooseFile = document.querySelector('#choose-file');
   const dropZone = document.querySelector('#drop-zone');
@@ -129,6 +239,7 @@
       pendingFile = null;
       if (dialog.open) dialog.close();
       uploadStatus.textContent = `上传成功：${result.filename}`;
+      refreshFiles();
     } catch (error) {
       const message = error instanceof TypeError ? '无法连接服务，请检查后端是否启动。' : error.message;
       if (dialog.open) conflictError.textContent = message;

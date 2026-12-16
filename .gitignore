@@ -4,6 +4,6 @@ test_document_qa.py
 test_keyword_search.py
 test_model_config.py
 test_api.py
-uploads
+uploads/
 __pycache__/
 .env
