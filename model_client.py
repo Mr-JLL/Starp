@@ -19,6 +19,8 @@ class ModelTimeout(ModelError):
 def load_config(path: Path) -> dict[str, str]:
     """读取简单的 KEY=VALUE 配置；当前进程的环境变量优先。"""
     config = {}
+    allowed_keys = ("LLM_API_KEY", "LLM_MODEL", "LLM_BASE_URL",
+                    "EMBEDDING_API_KEY", "EMBEDDING_MODEL", "EMBEDDING_BASE_URL")
     if path.exists():
         for number, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
             line = line.strip()
@@ -28,12 +30,12 @@ def load_config(path: Path) -> dict[str, str]:
                 raise ValueError(f"配置文件第 {number} 行格式错误，请使用 KEY=VALUE。")
             key, value = line.split("=", 1)
             key, value = key.strip(), value.strip()
-            if key not in ("LLM_API_KEY", "LLM_MODEL", "LLM_BASE_URL"):
+            if key not in allowed_keys:
                 raise ValueError(f"配置文件第 {number} 行的配置名不受支持。")
             if len(value) >= 2 and value[0] == value[-1] and value[0] in ("\"", "'"):
                 value = value[1:-1]
             config[key] = value
-    for key in ("LLM_API_KEY", "LLM_MODEL", "LLM_BASE_URL"):
+    for key in allowed_keys:
         if key in os.environ:
             config[key] = os.environ[key]
     return config

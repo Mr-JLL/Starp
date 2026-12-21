@@ -52,11 +52,14 @@
     <form id="ask-form">
       <label for="question">问题</label>
       <textarea id="question" name="question" placeholder="输入你想了解的问题" required></textarea>
+      <label for="retrieval">检索方式</label>
+      <select id="retrieval"><option value="keyword">关键词检索</option><option value="vector">向量检索</option></select>
+      <p id="vector-note" class="hint" hidden>向量检索会将问题和所选文件的全部正文片段发送给配置的向量服务。</p>
       <label for="keyword">检索关键词</label>
       <input id="keyword" name="keyword" placeholder="输入一个用于匹配文档正文的关键词" required>
       <button id="submit" type="submit">发送问题</button><span id="status" role="status" aria-live="polite"></span>
     </form>
-    <p class="hint">请在下方文件列表勾选用于问答的文件。关键词需要与正文中的文字匹配。</p>
+    <p class="hint">请在下方文件列表勾选用于问答的文件。</p>
   </section>
   <section id="result" hidden aria-live="polite">
     <h2>回答</h2><div id="answer"></div>
@@ -346,13 +349,24 @@
   const sources = document.querySelector('#sources');
   const truncated = document.querySelector('#truncated');
 
+  const retrieval = document.querySelector('#retrieval');
+  function syncMode() {
+    const vector = retrieval.value === 'vector';
+    const field = document.querySelector('#keyword');
+    field.disabled = vector;
+    field.required = !vector;
+    document.querySelector('#vector-note').hidden = !vector;
+  }
+  retrieval.addEventListener('change', syncMode);
+  syncMode();
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     const question = document.querySelector('#question').value.trim();
     const keyword = document.querySelector('#keyword').value.trim();
     status.classList.remove('error');
     result.hidden = true;
-    if (!question || !keyword) {
+    const mode = retrieval.value;
+    if (!question || (mode === 'keyword' && !keyword)) {
       status.textContent = '问题和关键词不能为空。';
       status.classList.add('error');
       return;
@@ -368,7 +382,7 @@
     try {
       const response = await fetch('/ask', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question, keyword, filenames })
+        body: JSON.stringify({ question, mode, keyword: mode === 'keyword' ? keyword : '', filenames })
       });
       if (!response.ok) {
         let message = '请求失败，请稍后重试。';

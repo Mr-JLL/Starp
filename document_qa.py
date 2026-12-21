@@ -1,6 +1,7 @@
-"""手动关键词驱动的单轮文档问答。"""
+"""关键词或向量检索驱动的单轮文档问答。"""
 from pathlib import Path
 
+from vector_search import search_vectors
 from keyword_search import search_chunks
 from markdown_reader import read_markdown
 from markdown_splitter import split_markdown
@@ -15,7 +16,7 @@ def answer_document(question, keyword, document_path, model, max_chunks=MAX_CHUN
     return answer_documents(question, keyword, [document_path], model, max_chunks, max_chars)
 
 
-def answer_documents(question, keyword, document_paths, model, max_chunks=MAX_CHUNKS, max_chars=MAX_CHARS):
+def answer_documents(question, keyword, document_paths, model, max_chunks=MAX_CHUNKS, max_chars=MAX_CHARS, *, mode="keyword"):
     """对所有文档检索，统一限制提交量并保留来源。"""
     if not question.strip():
         raise ValueError("问题不能为空。")
@@ -24,27 +25,37 @@ def answer_documents(question, keyword, document_paths, model, max_chunks=MAX_CH
 
     if not document_paths:
         raise ValueError("请至少选择一份文件。")
-    matches = []
+    if mode not in ("keyword", "vector"):
+        raise ValueError("未知检索方式。")
+    candidates = []
     for document_path in document_paths:
         text = read_markdown(document_path)
         chunks = split_markdown(text)
-        matches.extend((Path(document_path).name, chunk) for chunk in search_chunks(keyword, chunks))
+        if mode == "keyword":
+            chunks = search_chunks(keyword, chunks)
+        candidates.extend((Path(document_path).name, chunk) for chunk in chunks)
+
+    if mode == "vector":
+        matches = search_vectors(question, candidates)
+    else:
+        matches = [(item, None) for item in candidates]
     if not matches:
-        return {"answer": "没有匹配到资料，请尝试其他关键词。", "sources": [], "truncated": False}
+        message = "没有可检索的正文。" if mode == "vector" else "没有匹配到资料，请尝试其他关键词。"
+        return {"answer": message, "sources": [], "truncated": False}
 
     selected = []
     total = 0
-    for filename, chunk in matches:
+    for (filename, chunk), score in matches:
         if len(selected) >= max_chunks or total + len(chunk.text) > max_chars:
             break
-        selected.append((filename, chunk))
+        selected.append((filename, chunk, score))
         total += len(chunk.text)
     if not selected:
         raise ValueError("第一个匹配片段过长，无法按当前限制提交。")
 
     sources = []
     sections = []
-    for number, (filename, chunk) in enumerate(selected, start=1):
+    for number, (filename, chunk, score) in enumerate(selected, start=1):
         source = {
             "file": filename,
             "heading_path": chunk.heading_path,
@@ -52,6 +63,8 @@ def answer_documents(question, keyword, document_paths, model, max_chunks=MAX_CH
             "end_line": chunk.end_line,
             "text": chunk.text,
         }
+        if score is not None:
+            source["score"] = score
         sources.append(source)
         heading = " > ".join(chunk.heading_path) or "（无标题）"
         sections.append(

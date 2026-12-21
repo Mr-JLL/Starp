@@ -1,6 +1,7 @@
 """FastAPI 入口：接收问题和关键词，返回回答和参考片段。"""
 import logging
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form
 from fastapi.responses import JSONResponse
@@ -23,7 +24,8 @@ logger = logging.getLogger(__name__)
 
 class AskRequest(BaseModel):
     question: StrictStr
-    keyword: StrictStr
+    mode: Literal["keyword", "vector"] = "keyword"
+    keyword: StrictStr = ""
     filenames: list[StrictStr]
 
 
@@ -33,6 +35,7 @@ class Source(BaseModel):
     start_line: int
     end_line: int
     text: str
+    score: float | None = None
 
 
 class AskResponse(BaseModel):
@@ -130,9 +133,11 @@ async def upload(file: UploadFile = File(...), filename: str | None = Form(None)
         await file.close()
 
 
-@app.post("/ask", response_model=AskResponse)
+@app.post("/ask", response_model=AskResponse, response_model_exclude_none=True)
 def ask(request: AskRequest):
-    if not request.question.strip() or not request.keyword.strip():
+    if not request.question.strip():
+        raise HTTPException(status_code=400, detail="问题不能为空。")
+    if request.mode == "keyword" and not request.keyword.strip():
         raise HTTPException(status_code=400, detail="问题和关键词不能为空。")
     if not request.filenames:
         raise HTTPException(status_code=400, detail="请至少选择一份文件。")
@@ -149,7 +154,7 @@ def ask(request: AskRequest):
             raise HTTPException(status_code=404, detail=f"文件不存在或无法读取：{name}")
         paths.append(path)
     try:
-        return answer_documents(request.question, request.keyword, paths, ask_model)
+        return answer_documents(request.question, request.keyword, paths, ask_model, mode=request.mode)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="选中的文件不存在，请刷新列表后重试。") from None
     except ModelTimeout:
