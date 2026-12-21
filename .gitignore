@@ -4,6 +4,9 @@ test_document_qa.py
 test_keyword_search.py
 test_model_config.py
 test_api.py
+.venv/
+.vscode/
+第四阶段测试文档.md
 uploads/
 __pycache__/
 .env
