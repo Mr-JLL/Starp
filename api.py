@@ -22,11 +22,17 @@ DOCUMENT_PATH = Path(__file__).with_name("sample_handbook.md")
 logger = logging.getLogger(__name__)
 
 
+class HistoryMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: StrictStr
+
+
 class AskRequest(BaseModel):
     question: StrictStr
     mode: Literal["keyword", "vector"] = "keyword"
     keyword: StrictStr = ""
     filenames: list[StrictStr]
+    history: list[HistoryMessage] = []
 
 
 class Source(BaseModel):
@@ -154,7 +160,8 @@ def ask(request: AskRequest):
             raise HTTPException(status_code=404, detail=f"文件不存在或无法读取：{name}")
         paths.append(path)
     try:
-        return answer_documents(request.question, request.keyword, paths, ask_model, mode=request.mode)
+        history = [{"role": message.role, "content": message.content} for message in request.history]
+        return answer_documents(request.question, request.keyword, paths, ask_model, mode=request.mode, history=history)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="选中的文件不存在，请刷新列表后重试。") from None
     except ModelTimeout:

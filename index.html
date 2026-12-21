@@ -20,7 +20,8 @@
     #status { margin-left: 12px; color: #667085; }
     .error { color: #b42318 !important; }
     h2 { font-size: 18px; margin: 0 0 12px; }
-    #answer, .source-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+    #answer, .source-text, .conversation-message { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .conversation-message { border-top: 1px solid #eaecf0; padding: 10px 0; }
     .source { border-top: 1px solid #eaecf0; padding: 14px 0; }
     .source:first-child { border-top: 0; }
     .source-title { font-weight: 600; }
@@ -60,6 +61,11 @@
       <button id="submit" type="submit">发送问题</button><span id="status" role="status" aria-live="polite"></span>
     </form>
     <p class="hint">请在下方文件列表勾选用于问答的文件。</p>
+  </section>
+  <section id="conversation" hidden aria-live="polite">
+    <h2>当前对话</h2>
+    <p class="hint">仅保存在当前页面，刷新后清空。</p>
+    <div id="conversation-messages"></div>
   </section>
   <section id="result" hidden aria-live="polite">
     <h2>回答</h2><div id="answer"></div>
@@ -341,6 +347,17 @@
   dialog.addEventListener('cancel', event => { if (uploading) event.preventDefault(); });
   dialog.addEventListener('close', () => { if (pendingFile) { pendingFile = null; uploadStatus.textContent = '已取消上传。'; } });
 
+  const history = [];
+  const conversation = document.querySelector('#conversation');
+  const conversationMessages = document.querySelector('#conversation-messages');
+  function addMessage(role, content) {
+    const item = document.createElement('div');
+    item.className = 'conversation-message';
+    item.textContent = `${role === 'user' ? '用户' : '助手'}：${content}`;
+    conversationMessages.append(item);
+    conversation.hidden = false;
+  }
+
   const form = document.querySelector('#ask-form');
   const button = document.querySelector('#submit');
   const status = document.querySelector('#status');
@@ -361,10 +378,10 @@
   syncMode();
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
+    if (button.disabled) return;
     const question = document.querySelector('#question').value.trim();
     const keyword = document.querySelector('#keyword').value.trim();
     status.classList.remove('error');
-    result.hidden = true;
     const mode = retrieval.value;
     if (!question || (mode === 'keyword' && !keyword)) {
       status.textContent = '问题和关键词不能为空。';
@@ -382,7 +399,7 @@
     try {
       const response = await fetch('/ask', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question, mode, keyword: mode === 'keyword' ? keyword : '', filenames })
+        body: JSON.stringify({ question, mode, keyword: mode === 'keyword' ? keyword : '', filenames, history })
       });
       if (!response.ok) {
         let message = '请求失败，请稍后重试。';
@@ -393,6 +410,9 @@
         throw new Error(message);
       }
       const data = await response.json();
+      history.push({role: 'user', content: question}, {role: 'assistant', content: data.answer});
+      addMessage('user', question);
+      addMessage('assistant', data.answer);
       answer.textContent = data.answer;
       sources.replaceChildren();
       if (data.sources.length === 0) sources.textContent = '没有参考来源。';
