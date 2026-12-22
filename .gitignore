@@ -10,3 +10,5 @@ test_api.py
 uploads/
 __pycache__/
 .env
+
+.starp.sqlite3*

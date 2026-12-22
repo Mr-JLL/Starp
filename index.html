@@ -20,13 +20,21 @@
     #status { margin-left: 12px; color: #667085; }
     .error { color: #b42318 !important; }
     h2 { font-size: 18px; margin: 0 0 12px; }
-    #answer, .source-text, .conversation-message { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .source-text, .conversation-message { white-space: pre-wrap; overflow-wrap: anywhere; }
     .conversation-message { border-top: 1px solid #eaecf0; padding: 10px 0; }
     .source { border-top: 1px solid #eaecf0; padding: 14px 0; }
     .source:first-child { border-top: 0; }
     .source-title { font-weight: 600; }
     .source-text { color: #475467; margin: 6px 0 0; }
-    #truncated { color: #9a5700; }
+    .session-bar { display:flex; flex-wrap:wrap; gap:8px; }
+    select { font:inherit; padding:8px; border:1px solid #cdd3de; border-radius:8px; max-width:100%; }
+    #sessions { flex:1 1 200px; min-width:0; }
+    #delete-session { background:#fff1ef; color:#b42318; }
+    #conversation-messages { max-height:45vh; overflow:auto; margin-top:14px; }
+    .user { background:#eef3ff; padding:10px; border-radius:8px; }
+    details { margin-bottom:16px; font-size:14px; overflow-wrap:anywhere; }
+    summary { color:#345bd7; cursor:pointer; }
+    #retrieval { margin-bottom:12px; }
     #drop-zone { border: 2px dashed #b6c1d4; border-radius: 8px; padding: 20px; margin-bottom: 12px; }
     #drop-zone.dragging { border-color: #345bd7; background: #f0f4ff; }
     dialog { border: 1px solid #d0d5dd; border-radius: 12px; max-width: min(450px, 90vw); }
@@ -50,6 +58,16 @@
 <main>
   <header><h1>Starp 文档问答</h1><p>勾选已上传的文档，查找资料并回答问题。</p></header>
   <section>
+    <label for="sessions">当前会话</label>
+    <div class="session-bar">
+      <select id="sessions"></select>
+      <button id="new-session" type="button">新建会话</button>
+      <button id="delete-session" type="button">删除会话</button>
+    </div>
+    <p class="hint">对话和引用片段保存在本机。切换会话不改变当前勾选的文件。</p>
+    <div id="conversation-messages" role="log"></div>
+  </section>
+  <section>
     <form id="ask-form">
       <label for="question">问题</label>
       <textarea id="question" name="question" placeholder="输入你想了解的问题" required></textarea>
@@ -61,16 +79,6 @@
       <button id="submit" type="submit">发送问题</button><span id="status" role="status" aria-live="polite"></span>
     </form>
     <p class="hint">请在下方文件列表勾选用于问答的文件。</p>
-  </section>
-  <section id="conversation" hidden aria-live="polite">
-    <h2>当前对话</h2>
-    <p class="hint">仅保存在当前页面，刷新后清空。</p>
-    <div id="conversation-messages"></div>
-  </section>
-  <section id="result" hidden aria-live="polite">
-    <h2>回答</h2><div id="answer"></div>
-    <p id="truncated" hidden>还有匹配片段未提交给模型，回答可能不完整。</p>
-    <h2>参考来源</h2><div id="sources"></div>
   </section>
   <section>
     <h2>上传 Markdown 文件</h2>
@@ -347,25 +355,16 @@
   dialog.addEventListener('cancel', event => { if (uploading) event.preventDefault(); });
   dialog.addEventListener('close', () => { if (pendingFile) { pendingFile = null; uploadStatus.textContent = '已取消上传。'; } });
 
-  const history = [];
-  const conversation = document.querySelector('#conversation');
-  const conversationMessages = document.querySelector('#conversation-messages');
-  function addMessage(role, content) {
-    const item = document.createElement('div');
-    item.className = 'conversation-message';
-    item.textContent = `${role === 'user' ? '用户' : '助手'}：${content}`;
-    conversationMessages.append(item);
-    conversation.hidden = false;
-  }
-
+  const sessions = document.querySelector('#sessions');
+  const createButton = document.querySelector('#new-session');
+  const deleteButton = document.querySelector('#delete-session');
+  const messages = document.querySelector('#conversation-messages');
+  const input = document.querySelector('#question');
+  let activeId = '';
+  let busy = false;
   const form = document.querySelector('#ask-form');
   const button = document.querySelector('#submit');
   const status = document.querySelector('#status');
-  const result = document.querySelector('#result');
-  const answer = document.querySelector('#answer');
-  const sources = document.querySelector('#sources');
-  const truncated = document.querySelector('#truncated');
-
   const retrieval = document.querySelector('#retrieval');
   function syncMode() {
     const vector = retrieval.value === 'vector';
@@ -376,68 +375,155 @@
   }
   retrieval.addEventListener('change', syncMode);
   syncMode();
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    if (button.disabled) return;
-    const question = document.querySelector('#question').value.trim();
-    const keyword = document.querySelector('#keyword').value.trim();
+  function addMessage(role, content) {
+    const item = document.createElement('div');
+    item.className = 'conversation-message ' + role;
+    item.textContent = (role === 'user' ? '你：' : '助手：') + content;
+    messages.append(item);
+    return item;
+  }
+
+  function showSources({sources, truncated}) {
+    if (!sources?.length) return;
+    const details = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = `参考来源 · ${sources.length} 条` + (truncated ? '（部分片段未提交）' : '');
+    details.append(summary);
+    for (const source of sources) {
+      const title = document.createElement('div');
+      title.className = 'source-title';
+      title.textContent = `${source.file} · ${source.heading_path.join(' > ') || '无标题'} · 第 ${source.start_line}–${source.end_line} 行`;
+      const text = document.createElement('p');
+      text.className = 'source-text';
+      text.textContent = source.text;
+      details.append(title, text);
+    }
+    messages.append(details);
+  }
+
+  async function request(url, method='GET', data) {
+    const response = await fetch(url, {method, cache:'no-store',
+      headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)});
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(typeof error.detail === 'string' ? error.detail : '请求失败，请刷新重试。');
+    }
+    return response;
+  }
+
+  async function run(task) {
+    if (busy) return;
+    busy = true;
+    status.textContent = '';
     status.classList.remove('error');
-    const mode = retrieval.value;
-    if (!question || (mode === 'keyword' && !keyword)) {
-      status.textContent = '问题和关键词不能为空。';
-      status.classList.add('error');
-      return;
-    }
-    const filenames = Array.from(fileList.querySelectorAll('li')).filter(item => item.querySelector('input[type=checkbox]').checked).map(item => item.querySelector('button').textContent);
-    if (!filenames.length) {
-      status.textContent = '请至少选择一份文件。';
-      status.classList.add('error');
-      return;
-    }
-    button.disabled = true;
-    status.textContent = '正在生成回答……';
+    sessions.disabled = createButton.disabled = deleteButton.disabled = button.disabled = true;
+    input.readOnly = true;
     try {
-      const response = await fetch('/ask', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question, mode, keyword: mode === 'keyword' ? keyword : '', filenames, history })
-      });
-      if (!response.ok) {
-        let message = '请求失败，请稍后重试。';
-        try {
-          const error = await response.json();
-          if (typeof error.detail === 'string') message = error.detail;
-        } catch (_) { /* 服务未返回 JSON 时显示通用提示 */ }
-        throw new Error(message);
-      }
-      const data = await response.json();
-      history.push({role: 'user', content: question}, {role: 'assistant', content: data.answer});
-      addMessage('user', question);
-      addMessage('assistant', data.answer);
-      answer.textContent = data.answer;
-      sources.replaceChildren();
-      if (data.sources.length === 0) sources.textContent = '没有参考来源。';
-      for (const source of data.sources) {
-        const item = document.createElement('div');
-        item.className = 'source';
-        const title = document.createElement('div');
-        title.className = 'source-title';
-        const heading = source.heading_path.join(' > ') || '无标题';
-        title.textContent = `${source.file} · ${heading} · 第 ${source.start_line}–${source.end_line} 行`;
-        const text = document.createElement('p');
-        text.className = 'source-text';
-        text.textContent = source.text;
-        item.append(title, text);
-        sources.append(item);
-      }
-      truncated.hidden = !data.truncated;
-      result.hidden = false;
-      status.textContent = '';
+      await task();
     } catch (error) {
-      status.textContent = error instanceof TypeError ? '无法连接服务，请检查后端是否启动。' : error.message;
+      sessions.value = activeId;
+      status.textContent = error instanceof TypeError ? '连接异常，请刷新核对会话。' : error.message;
       status.classList.add('error');
     } finally {
-      button.disabled = false;
+      busy = false;
+      sessions.disabled = createButton.disabled = button.disabled = input.readOnly = false;
+      deleteButton.disabled = !activeId;
     }
+  }
+
+  function renderSession(session) {
+    activeId = session?.id || '';
+    sessions.value = activeId;
+    sessionStorage.setItem('starp.current', activeId);
+    messages.replaceChildren();
+    for (const message of session?.history || []) {
+      addMessage(message.role, message.content);
+      showSources(message);
+    }
+    messages.scrollTop = messages.scrollHeight;
+  }
+
+  async function loadSessions(preferred) {
+    const list = await (await request('/sessions')).json();
+    sessions.replaceChildren();
+    for (const item of list) sessions.add(new Option(item.title, item.id));
+    if (!list.length) sessions.add(new Option('发送首条问题时自动新建', ''));
+    const id = list.find(item => item.id === preferred)?.id || list[0]?.id;
+    renderSession(id ? await (await request('/sessions/' + id)).json() : null);
+  }
+
+  async function createSession(title) {
+    const session = await (await request('/sessions', 'POST', {title})).json();
+    if (!activeId) sessions.replaceChildren();
+    sessions.prepend(new Option(session.title, session.id));
+    renderSession(session);
+  }
+
+  sessions.onchange = () => run(async () => {
+    renderSession(await (await request('/sessions/' + sessions.value)).json());
+    input.value = '';
+  });
+  createButton.onclick = () => run(async () => {
+    const title = prompt('会话标题（最多 100 个字符）', '新会话')?.trim();
+    if (title) {
+      await createSession(title);
+      input.value = '';
+    }
+  });
+  deleteButton.onclick = () => run(async () => {
+    if (!activeId || !confirm('确定删除当前会话和全部消息？')) return;
+    await request('/sessions/' + activeId, 'DELETE');
+    renderSession(null);
+    input.value = '';
+    await loadSessions();
+  });
+  run(() => loadSessions(sessionStorage.getItem('starp.current')));
+
+  async function readAnswer(response, item) {
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let pending = '';
+    while (true) {
+      const {value, done} = await reader.read();
+      if (done) throw new Error('输出中断，请刷新核对保存状态。');
+      const lines = (pending + value).split('\n');
+      pending = lines.pop();
+      for (const line of lines) {
+        const event = JSON.parse(line);
+        if (event.error) throw new Error(event.error);
+        if (event.done) return event;
+        item.append(event.delta);
+        messages.scrollTop = messages.scrollHeight;
+      }
+    }
+  }
+
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    run(async () => {
+      const question = input.value.trim();
+      const mode = retrieval.value;
+      const keyword = mode === 'keyword' ? document.querySelector('#keyword').value.trim() : '';
+      const filenames = Array.from(selectedFiles);
+      if (!question || (mode === 'keyword' && !keyword)) throw new Error('请填写问题和检索关键词。');
+      if (!filenames.length) throw new Error('请先勾选用于问答的文件。');
+      if (!activeId) await createSession(question.slice(0, 32));
+      const user = addMessage('user', question);
+      const assistant = addMessage('assistant', '');
+      messages.scrollTop = messages.scrollHeight;
+      messages.scrollIntoView({block:'nearest'});
+      status.textContent = '正在回答……';
+      try {
+        const response = await request('/ask/stream', 'POST', {question, mode, keyword, filenames, session_id:activeId});
+        showSources(await readAnswer(response, assistant));
+        messages.scrollTop = messages.scrollHeight;
+        input.value = '';
+        status.textContent = '';
+      } catch (error) {
+        user.remove();
+        assistant.remove();
+        throw error;
+      }
+    });
   });
 </script>
 </body>

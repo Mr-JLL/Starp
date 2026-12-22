@@ -1,5 +1,9 @@
 """FastAPI 入口：接收问题和关键词，返回回答和参考片段。"""
 import logging
+import json
+import dialogs
+from fastapi.responses import StreamingResponse
+from model_client import stream_model
 from pathlib import Path
 from typing import Literal
 
@@ -28,6 +32,7 @@ class HistoryMessage(BaseModel):
 
 
 class AskRequest(BaseModel):
+    session_id: StrictStr | None = None
     question: StrictStr
     mode: Literal["keyword", "vector"] = "keyword"
     keyword: StrictStr = ""
@@ -139,8 +144,7 @@ async def upload(file: UploadFile = File(...), filename: str | None = Form(None)
         await file.close()
 
 
-@app.post("/ask", response_model=AskResponse, response_model_exclude_none=True)
-def ask(request: AskRequest):
+def prepare(request: AskRequest):
     if not request.question.strip():
         raise HTTPException(status_code=400, detail="问题不能为空。")
     if request.mode == "keyword" and not request.keyword.strip():
@@ -159,9 +163,61 @@ def ask(request: AskRequest):
         if path.is_symlink() or not path.is_file():
             raise HTTPException(status_code=404, detail=f"文件不存在或无法读取：{name}")
         paths.append(path)
+    session = None
+    if request.session_id is not None:
+        session = require_session(request.session_id)
+        history = session.history
+    else:
+        history = [{"role": m.role, "content": m.content} for m in request.history]
+    return paths, session, history
+
+
+class NewSession(BaseModel):
+    title: StrictStr
+
+
+@app.post('/sessions', status_code=201)
+def create_session(request: NewSession):
+    title = request.title.strip()
+    if not title or len(title) > 100:
+        raise HTTPException(400, '标题需要 1 到 100 个字符。')
+    return dialogs.create_session(title)
+
+
+@app.get('/sessions')
+def sessions():
+    return dialogs.list_sessions()
+
+
+@app.get('/sessions/{session_id}')
+def require_session(session_id: str):
+    session = dialogs.get_session(session_id)
+    if session is None:
+        raise HTTPException(404, '会话不存在，请刷新。')
+    return session
+
+
+@app.delete('/sessions/{session_id}')
+def delete_session(session_id: str):
+    if not dialogs.delete_session(session_id):
+        raise HTTPException(404, '会话不存在，请刷新。')
+    return {'deleted': True}
+
+
+def save_turn(session, question, result):
+    if session is not None:
+        dialogs.add_turn(session, question, result['answer'], result['sources'], result['truncated'])
+
+
+@app.post('/ask', response_model=AskResponse, response_model_exclude_none=True)
+def ask(request: AskRequest):
+    paths, session, history = prepare(request)
     try:
-        history = [{"role": message.role, "content": message.content} for message in request.history]
-        return answer_documents(request.question, request.keyword, paths, ask_model, mode=request.mode, history=history)
+        result = answer_documents(request.question, request.keyword, paths, ask_model, mode=request.mode, history=history)
+        save_turn(session, request.question, result)
+        return result
+    except dialogs.SessionChanged:
+        raise HTTPException(409, '会话已变化，请刷新。') from None
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="选中的文件不存在，请刷新列表后重试。") from None
     except ModelTimeout:
@@ -171,3 +227,44 @@ def ask(request: AskRequest):
     except (OSError, ValueError):
         logger.error("文档问答失败：请检查服务端文档、配置或片段长度。")
         raise HTTPException(status_code=500, detail="服务端文档或配置处理失败。") from None
+
+
+def event(**data):
+    return json.dumps(data, ensure_ascii=False) + '\n'
+
+
+@app.post('/ask/stream')
+def ask_stream(request: AskRequest):
+    paths, session, history = prepare(request)
+    if session is None:
+        raise HTTPException(400, '流式问答需要会话 ID。')
+
+    def generate():
+        try:
+            # 复用原问答链路；流式模型返回的是迭代器，无匹配时仍为提示字符串。
+            result = answer_documents(request.question, request.keyword, paths, stream_model,
+                                      mode=request.mode, history=history)
+            answer = result['answer']
+            parts = []
+            for text in ([answer] if isinstance(answer, str) else answer):
+                if not isinstance(text, str):
+                    raise ModelError('无效文本')
+                parts.append(text)
+                yield event(delta=text)
+            result['answer'] = ''.join(parts)
+            if not result['answer'].strip():
+                raise ModelError('回答为空')
+            save_turn(session, request.question, result)
+            yield event(done=True, sources=result['sources'], truncated=result['truncated'])
+        except dialogs.SessionChanged:
+            yield event(error='会话已变化，本轮未保存，请刷新。')
+        except ModelTimeout:
+            yield event(error='模型响应超时，请重试。')
+        except ModelError:
+            yield event(error='模型返回异常或输出中断，本轮未保存。')
+        except Exception:
+            logger.exception('流式问答失败')
+            yield event(error='问答失败，请检查文件、模型配置或本地存储。')
+
+    return StreamingResponse(generate(), media_type='application/x-ndjson',
+                             headers={'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'})

@@ -41,7 +41,7 @@ def load_config(path: Path) -> dict[str, str]:
     return config
 
 
-def ask_model(question: str) -> str:
+def _request(question, stream=False):
     config = load_config(Path(__file__).with_name(".env"))
     api_key = config.get("LLM_API_KEY", "").strip()
     model = config.get("LLM_MODEL", "").strip()
@@ -49,13 +49,21 @@ def ask_model(question: str) -> str:
     if not api_key or not model:
         raise ValueError("请在 .env 或环境变量中设置 LLM_API_KEY 和 LLM_MODEL。")
 
-    body = json.dumps({"model": model, "messages": [{"role": "user", "content": question}]}).encode("utf-8")
+    payload = {"model": model, "messages": [{"role": "user", "content": question}]}
+    if stream:
+        payload["stream"] = True
+    body = json.dumps(payload).encode("utf-8")
     request = urllib.request.Request(
         f"{base_url}/chat/completions",
         data=body,
         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
         method="POST",
     )
+    return request
+
+
+def ask_model(question: str) -> str:
+    request = _request(question)
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             result = json.load(response)
@@ -86,3 +94,34 @@ def ask_model(question: str) -> str:
     return answer.strip()
 
 
+
+def stream_model(question):
+    """读取 OpenAI 兼容 SSE，只转发正文；连接中断不视为完整回答。"""
+    request = _request(question, stream=True)
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            if response.headers.get_content_type() == 'application/json':
+                yield json.load(response)['choices'][0]['message']['content']
+                return
+            for line in response:
+                if not line.startswith(b'data:'):
+                    continue
+                data = line[5:].strip()
+                if data == b'[DONE]':
+                    return
+                event = json.loads(data)
+                if 'error' in event:
+                    raise ModelError('模型流出错。')
+                if not event.get('choices'):
+                    continue
+                choice = event['choices'][0]
+                if choice.get('finish_reason') not in (None, 'stop'):
+                    raise ModelError('回答未完成。')
+                text = choice.get('delta', {}).get('content')
+                if text:
+                    yield text
+    except TimeoutError as exc:
+        raise ModelTimeout('读取超时。') from exc
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+        raise ModelError('流式响应异常。') from exc
+    raise ModelError('模型流提前中断。')
