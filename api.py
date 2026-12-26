@@ -1,7 +1,7 @@
 """FastAPI 入口：接收问题和关键词，返回回答和参考片段。"""
 import logging
 import json
-import dialogs
+import session_store
 from fastapi.responses import StreamingResponse
 from model_client import stream_model
 from pathlib import Path
@@ -181,17 +181,17 @@ def create_session(request: NewSession):
     title = request.title.strip()
     if not title or len(title) > 100:
         raise HTTPException(400, '标题需要 1 到 100 个字符。')
-    return dialogs.create_session(title)
+    return session_store.create_session(title)
 
 
 @app.get('/sessions')
 def sessions():
-    return dialogs.list_sessions()
+    return session_store.list_sessions()
 
 
 @app.get('/sessions/{session_id}')
 def require_session(session_id: str):
-    session = dialogs.get_session(session_id)
+    session = session_store.get_session(session_id)
     if session is None:
         raise HTTPException(404, '会话不存在，请刷新。')
     return session
@@ -199,14 +199,14 @@ def require_session(session_id: str):
 
 @app.delete('/sessions/{session_id}')
 def delete_session(session_id: str):
-    if not dialogs.delete_session(session_id):
+    if not session_store.delete_session(session_id):
         raise HTTPException(404, '会话不存在，请刷新。')
     return {'deleted': True}
 
 
 def save_turn(session, question, result):
     if session is not None:
-        dialogs.add_turn(session, question, result['answer'], result['sources'], result['truncated'])
+        session_store.add_turn(session, question, result['answer'], result['sources'], result['truncated'])
 
 
 @app.post('/ask', response_model=AskResponse, response_model_exclude_none=True)
@@ -216,7 +216,7 @@ def ask(request: AskRequest):
         result = answer_documents(request.question, request.keyword, paths, ask_model, mode=request.mode, history=history)
         save_turn(session, request.question, result)
         return result
-    except dialogs.SessionChanged:
+    except session_store.SessionChanged:
         raise HTTPException(409, '会话已变化，请刷新。') from None
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="选中的文件不存在，请刷新列表后重试。") from None
@@ -256,7 +256,7 @@ def ask_stream(request: AskRequest):
                 raise ModelError('回答为空')
             save_turn(session, request.question, result)
             yield event(done=True, sources=result['sources'], truncated=result['truncated'])
-        except dialogs.SessionChanged:
+        except session_store.SessionChanged:
             yield event(error='会话已变化，本轮未保存，请刷新。')
         except ModelTimeout:
             yield event(error='模型响应超时，请重试。')
