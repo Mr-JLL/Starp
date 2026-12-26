@@ -1,5 +1,8 @@
 """关键词或向量检索驱动的多轮文档问答。"""
+import logging
 from pathlib import Path
+from http.client import HTTPException as HTTPClientError
+from model_client import ModelError
 
 from vector_search import search_vectors
 from keyword_search import search_chunks
@@ -16,7 +19,7 @@ def answer_document(question, keyword, document_path, model, max_chunks=MAX_CHUN
     return answer_documents(question, keyword, [document_path], model, max_chunks, max_chars)
 
 
-def answer_documents(question, keyword, document_paths, model, max_chunks=MAX_CHUNKS, max_chars=MAX_CHARS, *, mode="keyword",history=None):
+def answer_documents(question, keyword, document_paths, model, max_chunks=MAX_CHUNKS, max_chars=MAX_CHARS, *, mode="keyword", history=None, rewrite_model=None):
     """对所有文档检索，统一限制提交量并保留来源。"""
     if not question.strip():
         raise ValueError("问题不能为空。")
@@ -36,7 +39,15 @@ def answer_documents(question, keyword, document_paths, model, max_chunks=MAX_CH
         candidates.extend((Path(document_path).name, chunk) for chunk in chunks)
 
     if mode == "vector":
-        matches = search_vectors(question, candidates)
+        search_query = question
+        if candidates and rewrite_model is not None:
+            try:
+                search_query = rewrite_query(history, question, rewrite_model)
+            except (ModelError, OSError, HTTPClientError) as exc:
+                logging.getLogger(__name__).warning(
+                    "查询改写失败，使用原问题检索：%s", type(exc).__name__
+                )
+        matches = search_vectors(search_query, candidates)
     else:
         matches = [(item, None) for item in candidates]
     if not matches:
@@ -102,4 +113,21 @@ def answer_documents(question, keyword, document_paths, model, max_chunks=MAX_CH
     return {"answer":answer,"sources":sources,"truncated":len(selected)<len(matches)}
 
 
+def rewrite_query(history, question, model):
+    questions = []
+    for message in history or []:
+        if message["role"] == "user":
+            questions.append(message["content"])
 
+    if not questions:
+        return question
+
+    history_text = "\n".join(questions[-10:])
+    prompt = (
+        "根据历史问题补全当前问题中省略的信息，使其能独立用于检索。\n"
+        "如果当前问题已经完整、切换了话题或无法确定指代，原样返回当前问题。\n"
+        "只输出问题文本，不要回答或解释。\n"
+        f"历史问题（从早到晚）：\n{history_text}\n"
+        f"当前问题：\n{question}"
+    )
+    return model(prompt).strip() or question

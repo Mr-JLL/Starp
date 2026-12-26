@@ -3,7 +3,7 @@ import logging
 import json
 import session_store
 from fastapi.responses import StreamingResponse
-from model_client import stream_model
+from model_client import rewrite_model, stream_model
 from pathlib import Path
 from typing import Literal
 
@@ -213,7 +213,7 @@ def save_turn(session, question, result):
 def ask(request: AskRequest):
     paths, session, history = prepare(request)
     try:
-        result = answer_documents(request.question, request.keyword, paths, ask_model, mode=request.mode, history=history)
+        result = answer_documents(request.question, request.keyword, paths, ask_model, mode=request.mode, history=history, rewrite_model=rewrite_model)
         save_turn(session, request.question, result)
         return result
     except session_store.SessionChanged:
@@ -243,7 +243,7 @@ def ask_stream(request: AskRequest):
         try:
             # 复用原问答链路；流式模型返回的是迭代器，无匹配时仍为提示字符串。
             result = answer_documents(request.question, request.keyword, paths, stream_model,
-                                      mode=request.mode, history=history)
+                                      mode=request.mode, history=history, rewrite_model=rewrite_model)
             answer = result['answer']
             parts = []
             for text in ([answer] if isinstance(answer, str) else answer):

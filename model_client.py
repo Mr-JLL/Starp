@@ -19,7 +19,7 @@ class ModelTimeout(ModelError):
 def load_config(path: Path) -> dict[str, str]:
     """读取简单的 KEY=VALUE 配置；当前进程的环境变量优先。"""
     config = {}
-    allowed_keys = ("LLM_API_KEY", "LLM_MODEL", "LLM_BASE_URL",
+    allowed_keys = ("REWRITE_MODEL", "LLM_API_KEY", "LLM_MODEL", "LLM_BASE_URL",
                     "EMBEDDING_API_KEY", "EMBEDDING_MODEL", "EMBEDDING_BASE_URL")
     if path.exists():
         for number, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
@@ -41,10 +41,12 @@ def load_config(path: Path) -> dict[str, str]:
     return config
 
 
-def _request(question, stream=False):
+def _request(question, stream=False, *, rewrite=False):
     config = load_config(Path(__file__).with_name(".env"))
     api_key = config.get("LLM_API_KEY", "").strip()
     model = config.get("LLM_MODEL", "").strip()
+    if rewrite:
+        model = config.get("REWRITE_MODEL", "").strip() or model
     base_url = config.get("LLM_BASE_URL", "https://api.openai.com/v1").strip().rstrip("/")
     if not api_key or not model:
         raise ValueError("请在 .env 或环境变量中设置 LLM_API_KEY 和 LLM_MODEL。")
@@ -63,9 +65,16 @@ def _request(question, stream=False):
 
 
 def ask_model(question: str) -> str:
-    request = _request(question)
+    return _complete(_request(question), timeout=30)
+
+
+def rewrite_model(prompt: str) -> str:
+    return _complete(_request(prompt, rewrite=True), timeout=5)
+
+
+def _complete(request, timeout):
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             result = json.load(response)
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise ModelError("模型接口返回了无效的响应。") from exc
@@ -74,7 +83,7 @@ def ask_model(question: str) -> str:
     except (urllib.error.URLError, TimeoutError) as exc:
         reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
         if isinstance(reason, (TimeoutError, socket.timeout)):
-            raise ModelTimeout("连接或等待响应超时（30 秒）。") from exc
+            raise ModelTimeout(f"连接或等待响应超时（{timeout} 秒）。") from exc
         elif isinstance(reason, ssl.SSLError):
             detail = "TLS 证书或安全连接验证失败。"
         elif isinstance(reason, socket.gaierror):
